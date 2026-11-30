@@ -28,10 +28,15 @@ def open_camera(index, width=640, height=480):
 
 
 def camera_index_from_args(default):
-    """실행할 때 붙인 숫자가 있으면 그 번호의 카메라 사용 (예: python enter_gate.py 1)"""
+    """실행할 때 붙인 카메라를 사용
+    - 숫자: 카메라 번호 (예: python enter_gate.py 1)
+    - /dev/... 경로: USB 포트로 고정한 카메라 (예: python enter_gate.py /dev/v4l/by-path/...-video-index0)
+    """
     for arg in sys.argv[1:]:
         if arg.isdigit():
             return int(arg)
+        if arg.startswith("/dev/"):
+            return arg
     return default
 
 

@@ -15,7 +15,7 @@ from camera_util import camera_index_from_args, open_camera
 
 SERVER_URL = "http://127.0.0.1:5000"
 LOT_CAM_INDEX = 1            # 내부 주차장 감시 카메라 번호 (입구 카메라가 0번일 때 1 또는 2)
-SHOW_PREVIEW = True          # 칸 좌표 맞출 때 True (r: 기준 화면 다시 찍기, q: 종료)
+SHOW_PREVIEW = os.environ.get("SHOW_PREVIEW", "1") != "0"  # 칸 좌표 맞출 때 켜기 (r: 기준 화면 다시 찍기, q: 종료). 자동 실행에서는 SHOW_PREVIEW=0
 
 # 상단 카메라 해상도 (칸 좌표는 이 해상도 기준)
 LOT_CAM_WIDTH, LOT_CAM_HEIGHT = 1280, 720
