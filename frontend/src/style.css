@@ -124,6 +124,30 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .steps li.done i, .steps li.done::before, .steps li.now::before { background: var(--accent); }
 .steps li.now i { background: #fff; box-shadow: 0 0 0 3px var(--accent); }
 
+.next { display: flex; flex-direction: column; gap: 3px; padding: 14px 16px; border-radius: 10px; background: var(--accent-soft); color: #173f8f; }
+.next-label { font-size: 11px; font-weight: 700; letter-spacing: .5px; opacity: .7; }
+.next b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.next small { font-size: 12px; opacity: .8; line-height: 1.45; }
+.next.timer { background: #fff6e0; color: #6b4700; }
+.next.urgent { background: #fdecec; color: #b42e33; }
+.next.done { background: #e6f6ee; color: #1d6b42; }
+
+/* 내 차 경고 (모든 화면 상단) */
+.mywarn { width: 100%; display: flex; gap: 10px; align-items: flex-start; padding: 12px 18px; border: 0; background: var(--danger); color: #fff; text-align: left; position: sticky; top: 0; z-index: 25; animation: warnin .25s ease-out; }
+.mywarn svg { flex: none; margin-top: 1px; }
+.mywarn span { display: flex; flex-direction: column; gap: 2px; }
+.mywarn b { font-size: 15px; }
+.mywarn small { font-size: 12px; opacity: .9; }
+.mywarn.soft { background: #f7b72d; color: #3a2a00; }
+@keyframes warnin { from { transform: translateY(-8px); opacity: 0; } }
+.mybar.alert { background: var(--danger); }
+.mybar.alert .mybar-text small { color: #ffe0e0; }
+
+/* 확인 창 */
+.confirm-title { margin: 4px 0 0; font-size: 19px; font-weight: 700; }
+.confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.confirm-actions .btn { min-height: 50px; }
+
 .btn { width: 100%; min-height: 52px; border-radius: 10px; font-size: 16px; font-weight: 700; border: 0; }
 .btn.primary { background: var(--accent); color: #fff; }
 .btn.primary:not(:disabled):active { background: #194eb3; }
@@ -188,4 +212,4 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .stall { height: 130px; }
   .stall-state { font-size: 10px; padding: 2px 5px; }
 }
-@media (prefers-reduced-motion: reduce) { .s-alarm, .s-unreserved { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .s-alarm, .s-unreserved, .mywarn { animation: none; } }
