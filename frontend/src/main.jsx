@@ -55,17 +55,6 @@ const labelOf = p => status(p) === 'alarm' ? (alarmLabels[p.alarm] || '경고') 
 const stageText = p => p.entry_status === 'PARKED' ? '주차 완료' : p.entry_status === 'PARKING' ? '주차중' : p.entered ? '입구 통과 · 주차 전' : '예약됨 · 입차 전';
 const mmss = sec => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
-function gateMatchLabel(e) {
-  if (e.entry_status === 'authorized') return '일치 · 입차 승인';
-  if (e.entry_status === 'entered') return '일치 · 통과 완료';
-  if (e.entry_status === 'denied') {
-    if (e.match === false) return '미예약 차량 · 입차 거부';
-    if (e.match === true) return '이미 입차한 차량';
-    return '인식 불확실 · 재인식 필요';
-  }
-  return '확인 전';
-}
-
 // 서버 오류 메시지를 그대로 보여주기
 async function failMessage(res, fallback) {
   try { const body = await res.json(); return body?.message || fallback; } catch { return fallback; }
@@ -316,27 +305,25 @@ function App() {
           <section className="ticket">
             <div className="ticket-top">
               <div>
-                <span className="muted">제1주차장 · A구역</span>
+                <span className="ticket-label">내 자리</span>
                 <div className="ticket-spot">{mineSpace.id}</div>
               </div>
-              <div className="plate">{mine.plate}</div>
+              <div className="ticket-right">
+                <span className="ticket-label">차량번호</span>
+                <div className="plate">{mine.plate}</div>
+              </div>
             </div>
-            <Steps stage={stage} />
+
             <NextStep p={mineSpace} left={left} />
             {mineSpace.entry_status === 'PARKING' &&
               <button className="btn primary" disabled={busy || !mineSpace.occupied} onClick={completeParking}>주차 완료</button>}
 
-            {canCancel && <button className="btn ghost" disabled={busy} onClick={() => setConfirmBox({ title: '예약을 취소할까요?', sub: `${mineSpace.id} 자리가 다른 사람에게 열려요.`, ok: '예약 취소', run: cancel })}>{busy ? '처리 중...' : '예약 취소'}</button>}
-            {canEnd && <button className="btn ghost" disabled={busy} onClick={() => setConfirmBox({ title: '주차를 종료할까요?', sub: '예약이 끝나요. 차를 빼기 전에 눌러도 괜찮아요.', ok: '주차 종료', run: endParking })}>{busy ? '처리 중...' : '주차 종료'}</button>}
+            <Steps stage={stage} />
+
+            {canCancel && <button className="btn outline" disabled={busy} onClick={() => setConfirmBox({ title: '예약을 취소할까요?', sub: `${mineSpace.id} 자리가 다른 사람에게 열려요.`, ok: '예약 취소', run: cancel })}>{busy ? '처리 중...' : '예약 취소'}</button>}
+            {canEnd && <button className="btn outline" disabled={busy} onClick={() => setConfirmBox({ title: '주차를 종료할까요?', sub: '예약이 끝나요. 차를 빼기 전에 눌러도 괜찮아요.', ok: '주차 종료', run: endParking })}>{busy ? '처리 중...' : '주차 종료'}</button>}
           </section>
 
-          <section className="rows">
-            <div className="row"><span>입구 통과</span><b>{mineSpace.entered ? '완료' : '아직'}</b></div>
-            <div className="row"><span>내 자리 감지</span><b>{mineSpace.occupied ? '차량 있음' : '비어 있음'}</b></div>
-            <div className="row"><span>입구 차단봉</span><b className={entrance.barrier === 'open' ? 'ok' : ''}>{entrance.barrier === 'open' ? '열림' : '닫힘'}</b></div>
-            <div className="row"><span>최근 인식 번호</span><b>{entrance.last_plate || '-'}</b></div>
-            <div className="row"><span>번호 대조</span><b>{gateMatchLabel(entrance)}</b></div>
-          </section>
 
         </> : <section className="empty">
           <p className="empty-title">예약한 자리가 없어요</p>
@@ -414,7 +401,7 @@ function NextStep({ p, left }) {
   if (p.entry_status === 'PARKED') {
     title = '주차 완료'; sub = "나갈 때 '주차 종료'를 눌러 주세요."; tone = 'done';
   } else if (p.entry_status === 'PARKING') {
-    if (p.occupied) { title = "다 댔으면 '주차 완료'를 눌러 주세요"; sub = `${p.id}에 차가 감지됐어요.`; }
+    if (p.occupied) { title = "'주차 완료'를 눌러 주세요"; sub = `${p.id}에 차가 감지됐어요. 다 댄 뒤 눌러 주세요.`; }
     else { title = `${p.id}에 차가 아직 감지되지 않아요`; sub = '칸 안에 차를 맞춰 주세요.'; }
   } else if (p.entered) {
     title = `${p.id}에 주차하세요`; sub = '다른 빈자리에 대도 괜찮아요. 예약 자리가 자동으로 바뀌어요.';
