@@ -19,6 +19,10 @@ RESERVATION_TIMEOUT_MINUTES = 1
 # 주차 완료 후 칸이 이 시간(분) 넘게 비어 있으면 주차 자동 종료 ('주차 종료'를 안 누르고 나간 경우, 0이면 사용 안 함)
 PARKED_VACANT_RELEASE_MINUTES = 1
 
+# 차단봉을 막 통과한 번호가 이 시간(초) 안에 다시 오면 열지 않음
+# (같은 차를 입구 카메라가 한 번 더 읽어 차단봉이 두 번 열리는 것 방지)
+REENTRY_GUARD_SECONDS = 10
+
 # '주차 완료'를 눌렀는데 칸이 비어 있을 때 앱에 경고를 표시하는 시간(초)
 WRONG_SPOT_ALARM_SECONDS = 10
 
@@ -771,6 +775,21 @@ def check_gate_entry():
                 # 그 차는 이미 자리에 주차되어 있음 → 같은 번호의 다른 차로 보고 막음
                 conn.commit()
                 return keep_closed(f"{detected} 차량은 이미 {space_id}에 주차되어 있습니다.", True)
+            with GATE_LOCK:
+                just_passed = (GATE_STATE["entry_status"] == "entered"
+                               and GATE_STATE["last_car_number"] == detected
+                               and GATE_STATE["updated_at"]
+                               and datetime.now() - datetime.strptime(GATE_STATE["updated_at"], TIME_FORMAT)
+                               < timedelta(seconds=REENTRY_GUARD_SECONDS))
+            if just_passed:
+                # 방금 통과한 차를 카메라가 한 번 더 읽은 것 → 다시 열지 않음 (차단봉 상태도 그대로 둠)
+                conn.commit()
+                return jsonify({
+                    "status": "success",
+                    "gate_action": "KEEP_CLOSED",
+                    "message": f"{detected} 차량은 방금 입구를 통과했습니다.",
+                    "data": {"detected_car_number": detected, "gate_status": "CLOSED"}
+                }), 200
             # 주차하지 않고 나갔다가 다시 온 차량 → 예약이 살아 있으므로 다시 열고 1분 다시 시작
             # (주차 완료 후 나갔던 차도 다시 주차해야 하므로 '예약됨' 단계로 되돌림)
             message = f"다시 입차 확인 ({space_id} 구역). 입구 차단봉을 엽니다."

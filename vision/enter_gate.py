@@ -39,7 +39,7 @@ PLATE_ROI = None             # 예: (160, 120, 480, 360)
 
 OCR_MIN_CONFIDENCE = 0.70    # 서버와 같은 기준
 GATE_OPEN_SECONDS = 5        # 차단봉 열림 유지 시간
-SAME_PLATE_COOLDOWN = 10     # 같은 번호판 재요청 간격(초)
+SAME_PLATE_COOLDOWN = 10     # 같은 번호판 재요청 간격(초) — 차단봉을 통과한 번호는 닫힌 뒤 이 시간 동안 다시 보내지 않음
 
 # ── 초음파 센서 설정 ──
 # 센서는 차단봉 바로 옆에서 차로를 가로질러 보도록 설치 (차가 차단봉 앞에 서 있으면 감지됨)
@@ -150,6 +150,7 @@ def main():
     print(f"초음파 센서: {'사용 (' + str(CAR_DISTANCE_CM) + 'cm 이내 감지 시 OCR)' if sensor else '미사용 (항상 OCR)'}")
     last_checked_plate = None
     last_checked_time = 0.0
+    passed_plate = False   # 마지막으로 보낸 번호가 차단봉을 통과했는지 (통과했으면 쿨타임 동안 무시)
     gate_thread = None
 
     # OCR은 뒤에서 따로 돌림 → 화면은 카메라 속도 그대로, 차단봉이 열려 있는 동안에도 멈추지 않음
@@ -165,7 +166,8 @@ def main():
 
             gate_open = gate_thread is not None and gate_thread.is_alive()
             if gate_thread is not None and not gate_open:
-                # 방금 차단봉이 닫힘 → 닫힌 직후 같은 차를 다시 보내지 않도록
+                # 방금 차단봉이 닫힘 → 열리기 전에 맡겨 둔 화면의 결과까지 버리고,
+                # 통과한 번호는 SAME_PLATE_COOLDOWN 동안 다시 보내지 않음 (같은 차로 두 번 열리는 것 방지)
                 gate_thread = None
                 ocr.clear()
                 last_checked_time = time.time()
@@ -174,8 +176,8 @@ def main():
             has_car = car_present()
             if has_car and not gate_open:
                 ocr.submit(frame.copy())
-            elif not has_car:
-                last_checked_plate = None  # 차가 떠나면 같은 번호도 다시 확인 가능
+            elif not has_car and not passed_plate:
+                last_checked_plate = None  # 거부됐던 차가 떠나면 같은 번호도 바로 다시 확인 가능 (통과한 번호는 제외)
 
             if SHOW_PREVIEW:
                 plate, conf = ocr.latest() if has_car else (None, 0.0)
@@ -195,6 +197,7 @@ def main():
 
             last_checked_plate = plate
             last_checked_time = time.time()
+            passed_plate = False
             print(f"[입구 감지] 번호판: {plate} (신뢰도: {conf:.2f})")
 
             try:
@@ -210,6 +213,8 @@ def main():
 
             print("[서버 응답]", res.get("message"))
             if res.get("gate_action") == "OPEN":
+                passed_plate = True
+                ocr.clear()  # 이미 읽는 중이던 화면의 결과는 버림
                 gate_thread = threading.Thread(target=open_and_auto_close_gate, daemon=True)
                 gate_thread.start()
     finally:

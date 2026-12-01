@@ -84,6 +84,8 @@ class BackgroundOcr(threading.Thread):
     - submit(frame): 가장 최근 화면만 맡김 (밀린 화면은 버림)
     - take_result(): 새 결과가 나왔으면 (번호, 신뢰도), 아직이면 None
     - latest(): 화면 표시용 마지막 결과
+    - clear(): 맡긴 화면과 결과를 버림. 그 전에 맡겨서 아직 읽는 중인 화면의 결과도 버림
+      (예: 차단봉이 열리기 전에 찍은 화면의 결과가 닫힌 뒤에 나와 같은 차로 다시 열리는 것 방지)
     """
 
     def __init__(self, ocr_func):
@@ -93,6 +95,7 @@ class BackgroundOcr(threading.Thread):
         self.frame = None
         self.new_result = None
         self.last_result = (None, 0.0)
+        self.generation = 0   # clear()할 때마다 1씩 증가 → 그 전에 맡긴 화면의 결과는 버림
         self.running = True
 
     def submit(self, frame):
@@ -101,6 +104,7 @@ class BackgroundOcr(threading.Thread):
 
     def clear(self):
         with self.lock:
+            self.generation += 1
             self.frame = None
             self.new_result = None
             self.last_result = (None, 0.0)
@@ -118,11 +122,14 @@ class BackgroundOcr(threading.Thread):
         while self.running:
             with self.lock:
                 frame, self.frame = self.frame, None
+                gen = self.generation
             if frame is None:
                 time.sleep(0.01)
                 continue
             result = self.ocr_func(frame)
             with self.lock:
+                if gen != self.generation:
+                    continue  # 읽는 동안 clear()됨 → 지난 화면의 결과라 버림
                 self.new_result = result
                 self.last_result = result
 
