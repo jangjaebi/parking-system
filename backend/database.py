@@ -16,6 +16,7 @@ EXTRA_COLUMNS = {
     "entered": "INTEGER DEFAULT 0",
     "alarm": "TEXT DEFAULT 'NONE'",
     "alarm_until": "TIMESTAMP",
+    "vacant_since": "TIMESTAMP",
 }
 
 
@@ -35,10 +36,12 @@ def init_db():
     # is_occupied             : 상단 카메라가 감지한 점유 여부
     # entered                 : 입구 차단봉을 통과했는지 (같은 예약으로 두 번 들어오는 것 방지)
     # entry_status            : 주차 진행 단계
-    #     NONE(예약 없음) → RESERVED(예약됨) → PARKING(앱에서 '주차하기' 누름) → PARKED(앱에서 '주차 완료' 누름)
-    #     예약은 앱에서 '주차 종료'를 눌러야 끝남 (차가 칸을 들락날락해도 유지)
+    #     NONE(예약 없음) → RESERVED(예약됨) → PARKING(입차한 차가 칸에 섬) → PARKED(앱에서 '주차 완료' 누름)
+    #     예약은 앱에서 '주차 종료'를 누르면 끝남
+    #     주차 완료 후 칸이 1분 넘게 비어 있으면 자동 종료 (주차 종료를 안 누르고 나간 경우)
+    # vacant_since            : 칸이 비기 시작한 시각 (차가 들어오면 NULL)
     # alarm / alarm_until     : 앱 경고 표시
-    #     UNAUTHORIZED(예약 칸에 '주차하기' 없이 차가 들어옴, 차가 빠질 때까지 계속)
+    #     UNAUTHORIZED(입구를 안 거친 예약 칸에 차가 들어옴, 차가 빠질 때까지 계속)
     #     WRONG_SPOT('주차 완료'를 눌렀는데 칸이 비어 있음, alarm_until까지)
     # ocr_status / detected_car_number : 예전 버전 호환용 (현재 사용 안 함)
     cursor.execute('''
@@ -52,6 +55,7 @@ def init_db():
             entered INTEGER DEFAULT 0,
             alarm TEXT DEFAULT 'NONE',
             alarm_until TIMESTAMP,
+            vacant_since TIMESTAMP,
             ocr_status TEXT DEFAULT 'NONE',
             detected_car_number TEXT,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP

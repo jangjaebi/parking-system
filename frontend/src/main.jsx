@@ -15,7 +15,7 @@ const onlyDigits = v => String(v).replace(/\D/g, '').slice(0, 4);
 const defaultEntrance = { barrier: 'closed', last_plate: '', match: null, authorized_space: null, entry_status: 'waiting' };
 
 // 서버 응답 전 빈 화면용
-const blankSpace = id => ({ id, occupied: false, reserved: false, plate: '', entry_status: 'NONE', entered: false, alarm: 'NONE', expires_in: null });
+const blankSpace = id => ({ id, occupied: false, reserved: false, plate: '', entry_status: 'NONE', entered: false, alarm: 'NONE', expires_in: null, release_in: null });
 const initial = ['A1', 'A2', 'A3', 'A4', 'A5'].map(blankSpace);
 
 // 서버 응답(GET /api/parking) → 화면에서 쓰는 형태
@@ -27,7 +27,8 @@ const clean = data => (Array.isArray(data) ? data : (data?.data || [])).map(p =>
   entry_status: p.entry_status || 'NONE',
   entered: Boolean(p.entered),
   alarm: p.alarm || 'NONE',
-  expires_in: typeof p.expires_in === 'number' ? p.expires_in : null  // 입구 통과 전 자동 취소까지 남은 초
+  expires_in: typeof p.expires_in === 'number' ? p.expires_in : null,  // 입구 통과 전 자동 취소까지 남은 초
+  release_in: typeof p.release_in === 'number' ? p.release_in : null   // 주차 완료 후 칸이 비었을 때 자동 종료까지 남은 초
 })).filter(p => p.id);
 
 // 서버 응답(GET /api/gate/status) → 입구 패널 형태
@@ -94,7 +95,7 @@ function App() {
 
   // 입구 통과 전 자동 취소까지 남은 시간 (3초마다 서버 값으로 맞추고, 그 사이 1초씩 줄임)
   const [left, setLeft] = useState(null);
-  useEffect(() => { setLeft(mineSpace?.expires_in ?? null); }, [mineSpace?.expires_in, mineSpace?.id]);
+  useEffect(() => { setLeft(mineSpace?.expires_in ?? mineSpace?.release_in ?? null); }, [mineSpace?.expires_in, mineSpace?.release_in, mineSpace?.id]);
   useEffect(() => {
     if (left == null || left <= 0) return;
     const t = setTimeout(() => setLeft(v => (v == null ? v : Math.max(0, v - 1))), 1000);
@@ -116,8 +117,9 @@ function App() {
     myWarning = inTransit.length === 1
       ? { title: `${at}은(는) 다른 사람이 예약한 자리예요`, sub: `예약한 ${mineSpace.id}나 빈자리로 옮겨 주세요.` }
       : { title: `다른 사람이 예약한 ${at}에 차가 들어왔어요`, sub: `내 차라면 ${mineSpace.id}나 빈자리로 옮겨 주세요.` };
-  } else if (mineSpace && !mineSpace.entered && left != null && left <= 15) {
-    myWarning = { title: left > 0 ? `${left}초 뒤 예약이 자동 취소돼요` : '예약 시간이 끝났어요', sub: '서둘러 입구를 통과해 주세요.', tone: 'warn' };
+  } else if (mineSpace && mineSpace.expires_in != null && left != null && left <= 15) {
+    myWarning = { title: left > 0 ? `${left}초 뒤 예약이 자동 취소돼요` : '예약 시간이 끝났어요',
+      sub: mineSpace.entered ? `서둘러 ${mineSpace.id}나 빈자리에 주차해 주세요.` : '서둘러 입구를 통과해 주세요.', tone: 'warn' };
   }
 
   // 새 경고가 뜨면 휴대폰 진동 (지원하는 기기만)
@@ -131,16 +133,32 @@ function App() {
     const before = prevStage.current;
     prevStage.current = now;
     if (!before || !now || before === now || mineSpace.id !== mine?.id) return; // 자리 이동 알림이 우선
-    if (now === '1-RESERVED') setNotice(`입구를 통과했어요. ${mineSpace.id}에 주차하세요.`);
+    if (now === '1-RESERVED') setNotice(before === '0-RESERVED'
+      ? `입구를 통과했어요. 1분 안에 ${mineSpace.id}에 주차하세요.`
+      : `다시 들어왔어요. 1분 안에 ${mineSpace.id}에 주차하세요.`);
     else if (now.endsWith('PARKING')) setNotice(`${mineSpace.id}에 주차가 감지됐어요. 다 댔으면 '주차 완료'를 눌러 주세요.`);
   }, [mineSpace?.entered, mineSpace?.entry_status, mineSpace?.id, mine?.id]);
 
-  // 시간 만료·관리자 처리 등으로 예약이 끝나면 '내 예약' 정리
+  // 주차하지 않고 나갔다가 다시 들어오면(단계는 그대로) 남은 시간이 다시 늘어남 → 알림
+  const prevLeft = useRef(null);
+  useEffect(() => {
+    const e = mineSpace?.entered && mineSpace?.entry_status === 'RESERVED' ? mineSpace.expires_in : null;
+    if (e != null && prevLeft.current != null && e > prevLeft.current + 5) setNotice(`다시 들어왔어요. 1분 안에 ${mineSpace.id}에 주차하세요.`);
+    prevLeft.current = e;
+  }, [mineSpace?.expires_in]);
+
+  // 시간 만료·자동 종료 등으로 예약이 끝나면 '내 예약' 정리 (마지막 단계에 따라 이유 안내)
+  const lastStatus = useRef(null);
+  useEffect(() => { if (mineSpace) lastStatus.current = mineSpace.entry_status + (mineSpace.entered ? '-in' : ''); }, [mineSpace?.entry_status, mineSpace?.entered]);
   useEffect(() => {
     if (!mine || mineSpace) return;
     if (!connected) return; // 서버 응답 전에는 판단하지 않음
     setMine(null);
-    setNotice('예약이 종료됐어요. (1분 안에 입구를 통과하지 않으면 자동 취소)');
+    const last = lastStatus.current || '';
+    setNotice(last.startsWith('PARKED') ? '자리가 1분 넘게 비어 있어서 주차가 자동으로 종료됐어요.'
+      : last === 'RESERVED-in' ? '입구 통과 후 1분 안에 주차하지 않아 예약이 자동 취소됐어요.'
+      : '1분 안에 입구를 통과하지 않아 예약이 자동 취소됐어요.');
+    lastStatus.current = null;
   }, [mine, mineSpace, connected]);
 
   // 3초마다 주차면·입구 상태 조회
@@ -335,9 +353,9 @@ function App() {
       {page === 'help' && <>
         <ol className="howto">
           <li><b>자리 예약</b><span>빈자리를 누르고 차량번호 숫자 4자리를 입력해요. 1분 안에 입구를 통과하지 않으면 자동 취소돼요.</span></li>
-          <li><b>입구 통과</b><span>차단봉 앞에 서면 센서와 카메라가 번호를 확인하고, 예약 차량이면 차단봉이 열려요.</span></li>
+          <li><b>입구 통과</b><span>차단봉 앞에 서면 센서와 카메라가 번호를 확인하고, 예약 차량이면 차단봉이 열려요. 통과한 뒤 1분 안에 주차해야 하고, 주차하지 않고 나갔다가 시간 안에 다시 오면 또 열려요.</span></li>
           <li><b>주차 → 주차 완료</b><span>예약한 자리에 차를 대면 자동으로 인식돼요. 다른 빈자리에 대면 예약 자리가 그 칸으로 바뀌어요. 다 댄 뒤 '주차 완료'를 눌러요.</span></li>
-          <li><b>주차 종료</b><span>나갈 때 '주차 종료'를 눌러야 예약이 끝나요.</span></li>
+          <li><b>주차 종료</b><span>나갈 때 '주차 종료'를 눌러요. 누르지 않고 나가도 자리가 1분 넘게 비면 자동으로 종료돼요.</span></li>
         </ol>
         <section className="rows">
           <div className="row"><span>B·C·D구역</span><b>예약 미지원</b></div>
@@ -348,7 +366,7 @@ function App() {
 
     {page === 'lot' && mineSpace && <button className={`mybar ${myWarning && myWarning.tone !== 'warn' ? 'alert' : ''}`} onClick={() => setPage('ticket')}>
       <span className="mybar-spot">{mineSpace.id}</span>
-      <span className="mybar-text"><b>내 예약 · {mine.plate}</b><small>{!mineSpace.entered && left != null ? `입구 통과까지 ${mmss(left)}` : stageText(mineSpace)}</small></span>
+      <span className="mybar-text"><b>내 예약 · {mine.plate}</b><small>{mineSpace.expires_in != null && left != null ? `${mineSpace.entered ? '주차까지' : '입구 통과까지'} ${mmss(left)}` : mineSpace.release_in != null && left != null ? `자리 비어 있음 · 자동 종료까지 ${mmss(left)}` : stageText(mineSpace)}</small></span>
       <ChevronRight size={18} />
     </button>}
 
@@ -398,13 +416,18 @@ function stageOf(p) {
 // 내 예약 화면의 '지금 할 일' 한 줄
 function NextStep({ p, left }) {
   let title, sub, tone = '';
-  if (p.entry_status === 'PARKED') {
-    title = '주차 완료'; sub = "나갈 때 '주차 종료'를 눌러 주세요."; tone = 'done';
+  if (p.entry_status === 'PARKED' && !p.occupied) {
+    title = left != null ? `${mmss(left)} 뒤 주차가 자동 종료돼요` : '주차가 곧 자동 종료돼요';
+    sub = `${p.id}에서 차가 빠졌어요. 다시 대면 주차가 유지돼요.`; tone = 'timer';
+  } else if (p.entry_status === 'PARKED') {
+    title = '주차 완료'; sub = "나갈 때 '주차 종료'를 눌러 주세요. 그냥 나가도 1분 뒤 자동 종료돼요."; tone = 'done';
   } else if (p.entry_status === 'PARKING') {
     if (p.occupied) { title = "'주차 완료'를 눌러 주세요"; sub = `${p.id}에 차가 감지됐어요. 다 댄 뒤 눌러 주세요.`; }
     else { title = `${p.id}에 차가 아직 감지되지 않아요`; sub = '칸 안에 차를 맞춰 주세요.'; }
   } else if (p.entered) {
-    title = `${p.id}에 주차하세요`; sub = '다른 빈자리에 대도 괜찮아요. 예약 자리가 자동으로 바뀌어요.';
+    title = left != null ? `${mmss(left)} 안에 ${p.id}에 주차하세요` : `${p.id}에 주차하세요`;
+    sub = '다른 빈자리에 대도 괜찮아요. 주차하지 않고 나갔다가 시간 안에 다시 오면 차단봉이 다시 열려요.';
+    tone = left != null && left <= 15 ? 'urgent' : '';
   } else {
     title = left != null ? `${mmss(left)} 안에 입구를 통과하세요` : '입구로 이동하세요';
     sub = '차단봉 앞에 서면 번호판을 확인하고 열려요.';

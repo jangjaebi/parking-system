@@ -11,8 +11,13 @@ VALID_SPACES = {'A1', 'A2', 'A3', 'A4', 'A5'}
 # 입구 OCR 신뢰도 기준 (이 값 미만이면 '인식 불확실')
 OCR_MIN_CONFIDENCE = 0.70
 
-# 예약 후 이 시간(분) 안에 입구를 통과하지 않으면 예약 자동 취소 (0이면 사용 안 함)
+# 예약 유지 시간(분) — 아직 주차하지 않은 예약은 이 시간이 지나면 자동 취소 (0이면 사용 안 함)
+#   예약한 때부터 1분 안에 입구 통과 → 입구를 통과할 때마다 다시 1분 안에 주차
+#   (주차하지 않고 나갔다가 다시 와도 이 시간 안이면 차단봉이 열림)
 RESERVATION_TIMEOUT_MINUTES = 1
+
+# 주차 완료 후 칸이 이 시간(분) 넘게 비어 있으면 주차 자동 종료 ('주차 종료'를 안 누르고 나간 경우, 0이면 사용 안 함)
+PARKED_VACANT_RELEASE_MINUTES = 1
 
 # '주차 완료'를 눌렀는데 칸이 비어 있을 때 앱에 경고를 표시하는 시간(초)
 WRONG_SPOT_ALARM_SECONDS = 10
@@ -65,17 +70,18 @@ RELEASE_FIELDS = '''
     entered = 0,
     alarm = 'NONE',
     alarm_until = NULL
-'''
+'''  # vacant_since는 칸의 실제 상태라 그대로 둠
 
 
 def expire_reservations(cursor):
-    """입구를 통과하지 않고 시간이 지난 예약을 자동 해제"""
+    """아직 주차하지 않은 채 유지 시간이 지난 예약을 자동 해제
+    reserved_at = 마지막으로 시간이 시작된 시각 (예약할 때, 입구를 통과할 때마다 갱신)"""
     if RESERVATION_TIMEOUT_MINUTES <= 0:
         return []
     limit = (datetime.now() - timedelta(minutes=RESERVATION_TIMEOUT_MINUTES)).strftime(TIME_FORMAT)
     cursor.execute('''
         SELECT space_id FROM parking_spaces
-        WHERE is_reserved = 1 AND entry_status = 'RESERVED' AND entered = 0 AND is_occupied = 0
+        WHERE is_reserved = 1 AND entry_status = 'RESERVED' AND is_occupied = 0
           AND reserved_at IS NOT NULL AND reserved_at < ?
     ''', (limit,))
     expired = [row["space_id"] for row in cursor.fetchall()]
@@ -87,9 +93,37 @@ def expire_reservations(cursor):
     return expired
 
 
+def release_vacant_parked(cursor):
+    """주차 완료 후 칸이 정해진 시간 넘게 비어 있으면 자동 종료 (주차 종료를 안 누르고 나간 차)"""
+    if PARKED_VACANT_RELEASE_MINUTES <= 0:
+        return []
+    limit = (datetime.now() - timedelta(minutes=PARKED_VACANT_RELEASE_MINUTES)).strftime(TIME_FORMAT)
+    cursor.execute('''
+        SELECT space_id FROM parking_spaces
+        WHERE is_reserved = 1 AND entry_status = 'PARKED' AND is_occupied = 0
+          AND vacant_since IS NOT NULL AND vacant_since < ?
+    ''', (limit,))
+    released = [row["space_id"] for row in cursor.fetchall()]
+    for space_id in released:
+        cursor.execute(f'''
+            UPDATE parking_spaces SET {RELEASE_FIELDS}, updated_at = ?
+            WHERE space_id = ?
+        ''', (get_now_str(), space_id))
+    return released
+
+
+def release_in(row):
+    """주차 완료 후 칸이 비어 있을 때 자동 종료까지 남은 초 (해당 없으면 None) — 앱 표시용"""
+    if (PARKED_VACANT_RELEASE_MINUTES <= 0 or not row["is_reserved"] or row["entry_status"] != 'PARKED'
+            or row["is_occupied"] or not row["vacant_since"]):
+        return None
+    deadline = datetime.strptime(row["vacant_since"], TIME_FORMAT) + timedelta(minutes=PARKED_VACANT_RELEASE_MINUTES)
+    return max(0, int((deadline - datetime.now()).total_seconds()))
+
+
 def seconds_left(row):
-    """입구 통과 전 예약의 자동 취소까지 남은 초 (해당 없으면 None) — 앱 카운트다운용"""
-    if (RESERVATION_TIMEOUT_MINUTES <= 0 or not row["is_reserved"] or row["entered"]
+    """아직 주차하지 않은 예약의 자동 취소까지 남은 초 (해당 없으면 None) — 앱 카운트다운용"""
+    if (RESERVATION_TIMEOUT_MINUTES <= 0 or not row["is_reserved"] or row["is_occupied"]
             or row["entry_status"] != 'RESERVED' or not row["reserved_at"]):
         return None
     deadline = datetime.strptime(row["reserved_at"], TIME_FORMAT) + timedelta(minutes=RESERVATION_TIMEOUT_MINUTES)
@@ -102,7 +136,7 @@ def move_reservation(cursor, from_space, to_space, now):
         UPDATE parking_spaces
         SET is_reserved = 1, car_number = ?, reserved_at = ?, entered = 1,
             entry_status = 'PARKING', alarm = 'NONE', alarm_until = NULL,
-            is_occupied = 1, updated_at = ?
+            is_occupied = 1, vacant_since = NULL, updated_at = ?
         WHERE space_id = ?
     ''', (from_space["car_number"], from_space["reserved_at"], now, to_space))
     cursor.execute(f'''
@@ -121,6 +155,7 @@ def clear_finished_alarms(cursor):
 
 def refresh_state(cursor):
     expire_reservations(cursor)
+    release_vacant_parked(cursor)
     clear_finished_alarms(cursor)
 
 
@@ -150,7 +185,7 @@ def get_parking_status():
 
         cursor.execute('''
             SELECT space_id, is_reserved, is_occupied, car_number, entry_status,
-                   reserved_at, entered, alarm, updated_at
+                   reserved_at, entered, alarm, vacant_since, updated_at
             FROM parking_spaces
             ORDER BY space_id ASC
         ''')
@@ -158,6 +193,7 @@ def get_parking_status():
         spaces = [{
             "space_id": row["space_id"],
             "expires_in": seconds_left(row),
+            "release_in": release_in(row),
             "is_reserved": bool(row["is_reserved"]),
             "is_occupied": bool(row["is_occupied"]),
             "car_number": row["car_number"],
@@ -536,7 +572,8 @@ def end_parking(space_id):
 #    - 예약 없는 빈칸에 차 감지 → 입구를 통과했고 아직 자기 칸에 없는 예약이 '하나뿐'이면
 #      그 차로 보고 예약을 이 칸으로 옮김 (상단 카메라는 번호판을 읽지 않으므로 둘 이상이면 옮기지 않음)
 #    - 입구를 통과하지 않은 예약 칸에 차 감지 → 다른 차가 들어온 것 → 앱 경고(UNAUTHORIZED), 차가 빠질 때까지
-#    - 차가 빠져도 예약은 끝나지 않음 (자리 맞추느라 들락날락할 수 있음) → 앱에서 '주차 종료'로만 끝남
+#    - 차가 빠져도 바로 끝나지 않음 (자리 맞추느라 들락날락할 수 있음)
+#      → 앱에서 '주차 종료'를 누르거나, 주차 완료 상태에서 칸이 1분 넘게 비어 있으면 자동 종료
 # ──────────────────────────────────────────────
 @parking_bp.route('/api/occupancy', methods=['POST'])
 def update_occupancy():
@@ -575,7 +612,7 @@ def update_occupancy():
                 # 입구를 통과한 예약자가 자기 칸에 주차 → 주차중 (완료됐던 예약은 그대로)
                 new_status = 'PARKED' if entry_status == 'PARKED' else 'PARKING'
                 cursor.execute('''
-                    UPDATE parking_spaces SET is_occupied = 1, entry_status = ?, alarm = 'NONE', alarm_until = NULL, updated_at = ?
+                    UPDATE parking_spaces SET is_occupied = 1, vacant_since = NULL, entry_status = ?, alarm = 'NONE', alarm_until = NULL, updated_at = ?
                     WHERE space_id = ?
                 ''', (new_status, now, space_id))
                 message = (f"{space_id} 예약 차량 주차 감지" if new_status == 'PARKED'
@@ -583,7 +620,7 @@ def update_occupancy():
             elif space["is_reserved"]:
                 # 입구를 통과하지 않은 예약 칸에 차가 들어옴 → 다른 차량 → 경고
                 cursor.execute('''
-                    UPDATE parking_spaces SET is_occupied = 1, alarm = 'UNAUTHORIZED', alarm_until = NULL, updated_at = ?
+                    UPDATE parking_spaces SET is_occupied = 1, vacant_since = NULL, alarm = 'UNAUTHORIZED', alarm_until = NULL, updated_at = ?
                     WHERE space_id = ?
                 ''', (now, space_id))
                 message = f"{space_id} 경고: {ALARM_MESSAGES['UNAUTHORIZED']}"
@@ -600,7 +637,7 @@ def update_occupancy():
                     message = f"{candidates[0]['car_number']} 차량이 {space_id}에 주차 → 예약을 {moved_from}에서 {space_id}로 변경"
                 else:
                     cursor.execute('''
-                        UPDATE parking_spaces SET is_occupied = 1, updated_at = ?
+                        UPDATE parking_spaces SET is_occupied = 1, vacant_since = NULL, updated_at = ?
                         WHERE space_id = ?
                     ''', (now, space_id))
                     message = (f"{space_id} 예약 없는 자리에 차량 감지"
@@ -608,10 +645,13 @@ def update_occupancy():
         else:
             # 무단 주차 차량이 빠지면 경고 해제 (자리 확인 경고는 정해진 시간 동안 유지)
             new_alarm = 'NONE' if alarm == 'UNAUTHORIZED' else alarm
+            # 이미 비어 있던 칸이면 처음 빈 시각을 유지 (같은 '빈칸' 신호가 반복돼도 1분이 다시 시작되지 않게)
             cursor.execute('''
-                UPDATE parking_spaces SET is_occupied = 0, alarm = ?, updated_at = ?
+                UPDATE parking_spaces
+                SET vacant_since = CASE WHEN is_occupied = 1 OR vacant_since IS NULL THEN ? ELSE vacant_since END,
+                    is_occupied = 0, alarm = ?, updated_at = ?
                 WHERE space_id = ?
-            ''', (new_alarm, now, space_id))
+            ''', (now, new_alarm, now, space_id))
             message = f"{space_id} 빈칸 감지"
 
         conn.commit()
@@ -701,7 +741,7 @@ def check_gate_entry():
         refresh_state(cursor)
 
         cursor.execute(
-            "SELECT space_id, entered FROM parking_spaces WHERE car_number = ? AND is_reserved = 1",
+            "SELECT space_id, entered, is_occupied, entry_status FROM parking_spaces WHERE car_number = ? AND is_reserved = 1",
             (detected,)
         )
         reserved_space = cursor.fetchone()
@@ -711,31 +751,42 @@ def check_gate_entry():
             conn.commit()
             return keep_closed(f"미예약 차량({detected})입니다. 진입이 제한됩니다.", False)
 
-        # 3) 이미 입구를 통과한 예약 (같은 예약으로 중복 입차 방지)
+        space_id = reserved_space["space_id"]
+
+        # 3) 이미 입구를 통과한 예약
         if reserved_space["entered"]:
-            conn.commit()
             with GATE_LOCK:
                 passing_now = (GATE_STATE["entry_status"] == "authorized"
                                and GATE_STATE["last_car_number"] == detected)
             if passing_now:
                 # 방금 승인된 차량이 아직 차단봉 아래를 지나는 중 → 상태를 덮어쓰지 않음
+                conn.commit()
                 return jsonify({
                     "status": "success",
                     "gate_action": "ALREADY_OPEN",
                     "message": f"{detected} 차량이 통과 중입니다.",
                     "data": {"detected_car_number": detected, "gate_status": "OPEN"}
                 }), 200
-            return keep_closed(f"이미 입차 처리된 차량({detected})입니다.", True)
+            if reserved_space["is_occupied"]:
+                # 그 차는 이미 자리에 주차되어 있음 → 같은 번호의 다른 차로 보고 막음
+                conn.commit()
+                return keep_closed(f"{detected} 차량은 이미 {space_id}에 주차되어 있습니다.", True)
+            # 주차하지 않고 나갔다가 다시 온 차량 → 예약이 살아 있으므로 다시 열고 1분 다시 시작
+            # (주차 완료 후 나갔던 차도 다시 주차해야 하므로 '예약됨' 단계로 되돌림)
+            message = f"다시 입차 확인 ({space_id} 구역). 입구 차단봉을 엽니다."
+        else:
+            # 4) 처음 들어오는 예약 차량
+            message = f"예약 확인 완료 ({space_id} 구역). 입구 차단봉을 엽니다."
 
-        # 4) 정상 예약 차량 → 입차 처리 후 차단봉 개방
-        space_id = reserved_space["space_id"]
+        # 입차 처리: 통과 시각부터 다시 1분 안에 주차
+        now = get_now_str()
         cursor.execute('''
-            UPDATE parking_spaces SET entered = 1, updated_at = ?
+            UPDATE parking_spaces
+            SET entered = 1, entry_status = 'RESERVED', reserved_at = ?, vacant_since = NULL, updated_at = ?
             WHERE space_id = ?
-        ''', (get_now_str(), space_id))
+        ''', (now, now, space_id))
         conn.commit()
 
-        message = f"예약 확인 완료 ({space_id} 구역). 입구 차단봉을 엽니다."
         set_gate_state(status="OPEN", last_car_number=detected, match=True,
                        authorized_space=space_id, entry_status="authorized", message=message)
 
