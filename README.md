@@ -11,6 +11,8 @@ Raspberry Pi-based Smart Parking Reservation and Management System
 - [5. 문제 해결](#5-문제-해결)
 - [참고: 배선, 폴더, API](#참고)
 
+> 동작 로직과 흐름도는 [docs/operation-logic.md](docs/operation-logic.md)에 정리되어 있습니다. (PDF: [docs/operation-logic.pdf](docs/operation-logic.pdf))
+
 ---
 
 ## 한눈에 보기
@@ -293,6 +295,7 @@ LED 색: 빨강 = 차 있음 / 노랑 = 예약됨 / 초록 = 빈자리 / 깜빡�
 | `vision/ocr_test.py` | 번호판 인식 단독 테스트 |
 | `hardware/` | LED 표시, 서보·초음파 테스트 도구 |
 | `deploy/` | 라즈베리파이 자동 실행 (systemd) 설치·해제 |
+| `docs/` | 동작 로직 설명 문서와 흐름도 (`operation-logic.md`, PDF) |
 
 ### API
 
